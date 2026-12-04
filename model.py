@@ -81,18 +81,30 @@ class GatedFusionModel(nn.Module):
         #    des couches cachées (ex. Linear(544, 128) + ReLU + Dropout + Linear).
         # ------------------------------------------------------------------
         self.classifier = nn.Linear(visual_dim + 32, num_classes)
+        self.visual_dim = visual_dim
 
-    def forward(self, img: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
-      
+    def forward(self, img: torch.Tensor, ctx: torch.Tensor=None) -> torch.Tensor:
+        """
+        Args:
+            img : [B, 3, H, W]
+            ctx : [B, ctx_dim] ou None.
+                Si None → mode « images seules » : le contexte est neutralisé
+                (embedding nul) et la porte est forcée à 1 (visuel uniquement).
+        """
         # --- Extraction des caractéristiques ---
         v = self.visual(img)          # [B, 512]
-        c = self.context(ctx)         # [B, 32]
-
+       
+        if ctx is None:
+            # Mode image seul : contexte nul, porte forcée à 1
+            c = torch.zeros(v.size(0), 32, device=v.device)    # [B, 32]
+            g = torch.ones(v.size(0), 1, device=v.device)      # [B, 1]
+        else:
         # --- Calcul du poids de la porte ---
         # On concatène les deux embeddings pour que la porte "voie" les deux
         # modalités simultanément avant de décider du poids.
-        vc = torch.cat([v, c], dim=1)  # [B, 544]
-        g = self.gate(vc)             # [B, 1]  ∈ [0, 1]
+            c = self.context(ctx)                              # [B, 32]
+            vc = torch.cat([v, c], dim=1)                      # [B, 544]
+            g = self.gate(vc)                                  # [B, 1] ∈ [0, 1]
 
         # --- Fusion pondérée ---
         # g pondère l'image, (1 - g) pondère le contexte.
@@ -102,15 +114,37 @@ class GatedFusionModel(nn.Module):
         logits = self.classifier(fused)  # [B, num_classes]
         return logits
 
+class ImageOnlyModel(nn.Module):
+    """
+    Baseline : ResNet-18 standard, sans aucune branche contextuelle.
+    """
+    def __init__(self, num_classes: int):
+        super().__init__()
+        self.visual = models.resnet18(pretrained=True)
+        visual_dim = self.visual.fc.in_features
+        self.visual.fc = nn.Identity() # Sortie [B, 512]
+        
+        # Classifieur final
+        self.classifier = nn.Linear(visual_dim, num_classes)
 
-def build_model(num_classes: int, ctx_dim: int = 5, device: str = None) -> GatedFusionModel:
+    def forward(self, img: torch.Tensor, ctx: torch.Tensor = None) -> torch.Tensor:
+        # 'ctx' est accepté mais totalement ignoré pour ne pas casser 
+        # les boucles d'entraînement qui passent (img, ctx, y).
+        v = self.visual(img)
+        logits = self.classifier(v)
+        return logits
+
+def build_model(num_classes: int, ctx_dim: int = 5, device: str = None, model_type: str = "multimodal") -> nn.Module:
     """
     Instancie le modèle et le place sur le device spécifié .
-
    """
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = GatedFusionModel(num_classes=num_classes, ctx_dim=ctx_dim).to(device)
+
+    if model_type == "image_only":
+        model = ImageOnlyModel(num_classes=num_classes).to(device)
+    else:
+        model = GatedFusionModel(num_classes=num_classes, ctx_dim=ctx_dim).to(device)
     return model
 
 

@@ -1,0 +1,10 @@
+                precision    recall  f1-score   support
+
+Bacterial Spot     0.6230    0.3958    0.4841        96
+  Early Blight     0.5714    0.3636    0.4444        11
+       Healthy     0.8200    0.3942    0.5325       104
+  Mosaic Virus     0.7057    0.9313    0.8030       291
+
+      accuracy                         0.7052       502
+     macro avg     0.6800    0.5212    0.5660       502
+  weighted avg     0.7106    0.7052    0.6781       502

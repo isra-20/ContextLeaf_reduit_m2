@@ -1,0 +1,27 @@
+{
+  "mean": {
+    "temperature": 20.1620156766954,
+    "humidity": 62.76351537582252,
+    "rainfall": 34.664859064936685,
+    "soil_pH": 6.5149188616660645,
+    "soil_organic_carbon": 1.7021212346758279
+  },
+  "std": {
+    "temperature": 4.205301725926532,
+    "humidity": 14.027065059380563,
+    "rainfall": 75.30999526008938,
+    "soil_pH": 0.5284616899430894,
+    "soil_organic_carbon": 0.6786858441654388
+  },
+  "label2idx": {
+    "Bacterial Spot": 0,
+    "Early Blight": 1,
+    "Healthy": 2,
+    "Late Blight": 3,
+    "Leaf Mold": 4,
+    "Mosaic Virus": 5,
+    "Septoria Leaf Spot": 6,
+    "Yellow Leaf Curl": 7
+  },
+  "noise_level": 1.5
+}

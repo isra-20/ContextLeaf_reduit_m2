@@ -1,7 +1,7 @@
 """
 evaluate.py
 -----------
-Métriques d'évaluation pour GatedFusionModel.
+Métriques d'évaluation + fonctions de test pour GatedFusionModel.
 
 Spécificités :
   - Support d'un sous-ensemble de classes pour l'évaluation
@@ -11,8 +11,18 @@ Spécificités :
     non autorisées avant l'argmax : le modèle ne peut pas "sortir" du
     sous-ensemble évalué.
   - Met en avant MACRO-F1 et BALANCED ACCURACY (dataset déséquilibré).
-"""
 
+Deux modes de test :
+  - test_model              : image + contexte (normal)
+  - test_model_images_only  : image seule (contexte neutralisé)
+
+Usage CLI :
+    python evaluate.py --checkpoint checkpoints/xxx/best_model.pt
+    python evaluate.py --checkpoint checkpoints/xxx/best_model.pt --images-only
+"""
+import argparse
+import json
+from pathlib import Path
 from typing import Optional, Sequence
 
 import numpy as np
@@ -27,6 +37,7 @@ from sklearn.metrics import (
     precision_recall_fscore_support,
 )
 
+from model import build_model
 
 # =====================================================================
 # 1) Poids de classes
@@ -39,9 +50,27 @@ def compute_class_weights(train_df, label2idx, device="cpu"):
     weights = n_total / (n_classes * counts.values.astype(np.float64))
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
+# =====================================================================
+# 2) Sérialisation des métriques
+# =====================================================================
+def metrics_to_json(metrics):
+    """Convertit un dict de métriques evaluate() en JSON-sérialisable."""
+    return {
+        "loss": metrics["loss"],
+        "accuracy": metrics["accuracy"],
+        "balanced_acc": metrics["balanced_acc"],
+        "macro_f1": metrics["macro_f1"],
+        "weighted_f1": metrics["weighted_f1"],
+        "precision_per_class": metrics["precision_per_class"],
+        "recall_per_class": metrics["recall_per_class"],
+        "f1_per_class": metrics["f1_per_class"],
+        "support_per_class": metrics["support_per_class"],
+        "confusion": metrics["confusion"].tolist(),
+        "classification_report": metrics["classification_report"],
+    }
 
 # =====================================================================
-# 2) Évaluation
+# 3) Évaluation
 # =====================================================================
 @torch.no_grad()
 def evaluate(
@@ -51,26 +80,24 @@ def evaluate(
     criterion: Optional[nn.Module] = None,
     idx2label: Optional[dict] = None,
     restrict_labels: Optional[Sequence[int]] = None,
+    use_context: bool = True,
 ):
     """Évalue le modèle et renvoie un dict de métriques.
-
-    Args:
-        restrict_labels : liste d'indices de classes autorisées pour la
-            prédiction. Si fournie, les logits des autres classes sont
-            mis à -inf avant l'argmax. L'évaluation (rapport, matrice
-            de confusion, moyennes) est faite uniquement sur ces classes.
-            `None` = comportement d'origine (toutes les classes).
-
-    Returns: dict avec, en plus des clés originales :
-        - eval_labels : liste des indices effectivement évalués.
+        Args:
+        restrict_labels : indices autorisés pour l'argmax (masque -inf sinon).
+        use_context : si False, appelle model(img) (images seules).
     """
     model.eval()
     all_logits, all_labels = [], []
     total_loss, n_seen = 0.0, 0
 
     for img, ctx, y in loader:
-        img, ctx, y = img.to(device), ctx.to(device), y.to(device)
-        logits = model(img, ctx)
+        img, y = img.to(device), y.to(device)
+        if use_context:
+            logits = model(img, ctx.to(device))
+        else:
+            logits = model(img)               # ctx=None → image seule
+        
         if criterion is not None:
             total_loss += criterion(logits, y).item() * img.size(0)
         n_seen += img.size(0)
@@ -130,7 +157,7 @@ def evaluate(
 
 
 # =====================================================================
-# 3) Affichages
+# 4) Affichages
 # =====================================================================
 def format_metrics(metrics, prefix=""):
     loss_str = f"{metrics['loss']:.4f}" if metrics["loss"] is not None else "n/a"
@@ -205,3 +232,162 @@ def plot_confusion_matrix(metrics, idx2label, save_path=None, normalize=True):
     else:
         plt.show()
     plt.close(fig)
+
+
+# =====================================================================
+# 5) Test : évaluation finale avec le meilleur checkpoint
+# =====================================================================
+def _load_checkpoint(checkpoint_path, device):
+    """Charge un checkpoint et reconstruit le modèle + métadonnées."""
+    ckpt = torch.load(checkpoint_path, map_location=device)
+    label2idx = ckpt["label2idx"]
+    idx2label = {int(k): v for k, v in ckpt["idx2label"].items()}
+    ctx_dim = len(ckpt["ctx_mean"])
+    num_classes = len(label2idx)
+    # Récupérer le type de modèle 
+    model_type = ckpt.get("model_type", "multimodal")
+    model = build_model(num_classes=num_classes, ctx_dim=ctx_dim, device=device, model_type=model_type)
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
+    return model, label2idx, idx2label, ckpt
+
+
+def _discover_present_labels(loader):
+    """Parcourt le loader pour lister les classes présentes dans le test."""
+    seen = set()
+    for _, _, y in loader:
+        seen.update(y.tolist())
+    return sorted(seen)
+
+
+def _run_test(checkpoint_path, test_loader, device, out_dir=None,
+              use_context=True, plot=True, suffix=""):
+    """Fonction interne commune aux deux modes de test."""
+    model, label2idx, idx2label, _ckpt = _load_checkpoint(checkpoint_path, device)
+
+    restrict_labels = _discover_present_labels(test_loader)
+    idx2label_eval = {i: idx2label.get(i, f"class_{i}") for i in restrict_labels}
+
+    criterion = nn.CrossEntropyLoss()  # non pondéré pour le test
+
+    mode_str = "IMAGES + CONTEXTE" if use_context else "IMAGES SEULES"
+    print(f"\n=== Évaluation finale ({mode_str}) ===")
+    print(f"Checkpoint       : {checkpoint_path}")
+    print(f"Classes évaluées : {list(idx2label_eval.values())}\n")
+
+    metrics = evaluate(
+        model, test_loader, device,
+        criterion=criterion,
+        idx2label=idx2label_eval,
+        restrict_labels=restrict_labels,
+        use_context=use_context,
+    )
+
+    print(format_metrics(metrics, prefix="[test] "))
+    print_classification_report(metrics)
+
+    if out_dir is not None:
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # LE SUFFIXE EST MAINTENANT PASSÉ EN PARAMÈTRE
+        
+
+        with open(out_dir / f"test_metrics{suffix}.json", "w") as f:
+            json.dump({
+                "checkpoint": str(checkpoint_path),
+                "use_context": use_context,
+                "eval_labels": metrics["eval_labels"],
+                "metrics": metrics_to_json(metrics),
+                "idx2label_eval": {str(k): v for k, v in idx2label_eval.items()},
+                "idx2label_train": {str(k): v for k, v in idx2label.items()},
+            }, f, indent=2)
+
+        with open(out_dir / f"classification_report{suffix}.txt", "w") as f:
+            f.write(metrics["classification_report"])
+
+        if plot:
+            try:
+                plot_confusion_matrix(
+                    metrics, idx2label_eval,
+                    save_path=str(out_dir / f"confusion_matrix{suffix}.png"),
+                )
+            except Exception as e:
+                print(f"⚠️  Matrice de confusion non générée : {e}")
+
+        print(f"\n✓ Résultats sauvegardés dans {out_dir}")
+
+    return metrics
+
+
+def test_model(checkpoint_path, test_loader, device, out_dir=None, plot=True):
+    """Test complet (image + contexte)."""
+    return _run_test(checkpoint_path, test_loader, device,
+                     out_dir=out_dir, use_context=True, plot=plot,suffix="")
+
+
+def test_model_images_only(checkpoint_path, test_loader, device,
+                           out_dir=None, plot=True):
+    """Test avec images seules (le contexte est neutralisé).
+
+    Utile pour mesurer la robustesse du modèle quand les variables
+    agro-écologiques ne sont pas disponibles à l'inférence.
+    """
+    return _run_test(checkpoint_path, test_loader, device,
+                     out_dir=out_dir, use_context=False, plot=plot,suffix="_images_only")
+
+def test_baseline(checkpoint_path, test_loader, device,
+                  out_dir=None, plot=True):
+    """Test de la vraie baseline (ResNet18 seul, sans branche contextuelle)."""
+    # use_context=False est passé par sécurité, mais ImageOnlyModel l'ignore de toute façon
+    return _run_test(checkpoint_path, test_loader, device,
+                     out_dir=out_dir, use_context=False, plot=plot, 
+                     suffix="_baseline")
+
+# =====================================================================
+# 6) CLI
+# =====================================================================
+def main():
+    parser = argparse.ArgumentParser(description="Évaluation du modèle sur le test.")
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--images-only", action="store_true",
+                        help="Évalue le modèle avec uniquement les images (sans contexte)")
+    parser.add_argument("--out-dir", default=None,
+                        help="dossier de sauvegarde (défaut : à côté du checkpoint)")
+    parser.add_argument("--noise", type=float, default=None,
+                        help="niveau de bruit du contexte (défaut : celui du checkpoint)")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="ne pas générer la matrice de confusion")
+    args = parser.parse_args()
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device : {device}")
+
+    ckpt = torch.load(args.checkpoint, map_location=device)
+    noise = args.noise if args.noise is not None else ckpt.get("noise_level", 2.0)
+    # Détection du type de modèle
+    model_type = ckpt.get("model_type", "multimodal")
+    print(f"Type de modèle détecté : {model_type}")
+
+    from prepare_data2 import get_dataloaders, BATCH_SIZE, NUM_WORKERS
+    data = get_dataloaders(noise_level=noise, batch_size=BATCH_SIZE)
+    test_loader = data["test_loader"]
+
+    out_dir = Path(args.out_dir) if args.out_dir else Path(args.checkpoint).parent
+
+    # Routage automatique vers la bonne fonction
+    if model_type == "image_only":
+        if args.images_only:
+            print("⚠️  Le flag --images-only est ignoré pour la baseline (elle est déjà sans contexte).")
+        fn = test_baseline
+    else:
+        if args.images_only:
+            fn = test_model_images_only
+        else:
+            fn = test_model
+
+    fn(args.checkpoint, test_loader, device,
+       out_dir=out_dir, plot=not args.no_plot)
+
+
+if __name__ == "__main__":
+    main()

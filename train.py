@@ -5,26 +5,19 @@ Boucle d'entraînement pour le modèle GatedFusionModel.
 
 GESTION DU DÉSÉQUILIBRE (PlantDoc+ AD) :
   1) Class weights dans CrossEntropyLoss (activés par défaut).
-  2) Split stratifié train → train/val, pour que la validation contienne
-     toutes les classes, même les plus rares.
-  3) Early stopping ET sélection du meilleur modèle sur le MACRO-F1 de
-     validation, jamais sur l'accuracy.
-  4) Le test final n'est évalué qu' avec le meilleur checkpoint.
+  2) Split stratifié train → train/val.
+  3) Early stopping / sélection du meilleur modèle sur le MACRO-F1 val.
+  4) L'évaluation test est déléguée à evaluate.py.
 
-SORTIES (dossier `checkpoints/`) :
+
+SORTIES (dossier checkpoints/<timestamp>/) :
   - best_model.pt          : meilleur modèle (sur macro-F1 val)
   - history.json           : historique des époques
   - best_val_metrics.json  : métriques de validation du meilleur modèle
-  - test_metrics.json      : métriques finales sur le test
-  - classification_report.txt : rapport sklearn (test)
-  - confusion_matrix.png   : matrice de confusion normalisée (test)
-  - args.json              : hyperparamètres utilisés
+  - args.json              : hyperparamètres utilisés         : hyperparamètres utilisés
 
 Usage :
     python train.py
-    python train.py --epochs 20 --lr 5e-5
-  
-    python train.py --no-class-weights
 """
 
 import argparse
@@ -52,9 +45,8 @@ from evaluate import (
     compute_class_weights,
     evaluate,
     format_metrics,
-    print_classification_report,
-    print_per_class_report,
-    plot_confusion_matrix,
+    metrics_to_json,
+    
 )
 
 
@@ -137,28 +129,9 @@ def train_one_epoch(model, loader, optimizer, criterion, device, grad_clip=5.0):
     return total_loss / n_seen
 
 
-# =====================================================================
-# 4) Helpers de sérialisation
-# =====================================================================
-def metrics_to_json(metrics):
-    """Convertit un dict de métriques evaluate() en JSON-sérialisable."""
-    return {
-        "loss": metrics["loss"],
-        "accuracy": metrics["accuracy"],
-        "balanced_acc": metrics["balanced_acc"],
-        "macro_f1": metrics["macro_f1"],
-        "weighted_f1": metrics["weighted_f1"],
-        "precision_per_class": metrics["precision_per_class"],
-        "recall_per_class": metrics["recall_per_class"],
-        "f1_per_class": metrics["f1_per_class"],
-        "support_per_class": metrics["support_per_class"],
-        "confusion": metrics["confusion"].tolist(),
-        "classification_report": metrics["classification_report"],
-    }
-
 
 # =====================================================================
-# 6) Point d'entrée
+# 4) Point d'entrée
 # =====================================================================
 def main():
     parser = argparse.ArgumentParser()
@@ -167,7 +140,7 @@ def main():
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--val-ratio", type=float, default=0.15)
     parser.add_argument("--patience", type=int, default=20)
-    parser.add_argument("--noise", type=float, default=2.0,
+    parser.add_argument("--noise", type=float, default=1.5,
                         help="noise_level du contexte (cohérent avec prepare_data2)")
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     parser.add_argument("--num-workers", type=int, default=NUM_WORKERS)
@@ -176,6 +149,9 @@ def main():
     parser.add_argument("--out-dir", default="checkpoints",
                         help="dossier racine des sorties")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--model-type", type=str, default="multimodal", 
+                        choices=["multimodal", "image_only"],
+                        help="Type de modèle à entraîner")
     args = parser.parse_args()
 
     # ---- Reproductibilité ----
@@ -222,7 +198,7 @@ def main():
    
 
     # ---- Modèle ----
-    model = build_model(num_classes=num_classes, ctx_dim=ctx_dim, device=device)
+    model = build_model(num_classes=num_classes, ctx_dim=ctx_dim, device=device, model_type=args.model_type)
 
     # ---- Perte pondérée ----
     class_weights = None
@@ -272,6 +248,7 @@ def main():
             best_val_metrics = val_metrics
             torch.save({
                 "model_state_dict": model.state_dict(),
+                "model_type": args.model_type,
                 "epoch": epoch,
                 "val_macro_f1": best_macro_f1,
                 "val_accuracy": val_metrics["accuracy"],
@@ -296,28 +273,6 @@ def main():
     if best_val_metrics is not None:
         print(format_metrics(best_val_metrics, prefix="[best val] "))
 
-    # ---- Évaluation finale sur le TEST ----
-    print("\n=== Évaluation finale sur le TEST (meilleur modèle) ===")
-    print(f"Classes évaluées : {list(idx2label_eval.values())}\n")
-
-    ckpt = torch.load(best_ckpt, map_location=device)
-    model.load_state_dict(ckpt["model_state_dict"])
-    test_metrics = evaluate(
-        model, test_loader, device,
-        criterion=criterion,
-        idx2label=idx2label_eval,       # noms des 4 classes AD
-        restrict_labels=restrict_labels # masque les 4 autres classes
-    )
-
-    print(format_metrics(test_metrics, prefix="[test] "))
-    print_classification_report(test_metrics)
-    #print_per_class_report(test_metrics, idx2label_eval)
-
-    try:
-        plot_confusion_matrix(test_metrics, idx2label_eval,
-                              save_path=str(run_dir / "confusion_matrix.png"))
-    except Exception as e:
-        print(f"⚠️  Matrice de confusion non générée : {e}")
 
     # ---- Sauvegardes dans checkpoints/<timestamp>/ ----
     with open(run_dir / "history.json", "w") as f:
@@ -331,26 +286,15 @@ def main():
             "idx2label": {str(k): v for k, v in idx2label.items()},
         }, f, indent=2)
 
-    with open(run_dir / "test_metrics.json", "w") as f:
-        json.dump({
-            "best_epoch": best_epoch,
-            "eval_labels": test_metrics["eval_labels"],
-            "metrics": metrics_to_json(test_metrics),
-            "idx2label_eval": {str(k): v for k, v in idx2label_eval.items()},
-            "idx2label_train": {str(k): v for k, v in idx2label.items()},
-        }, f, indent=2)
-
-    with open(run_dir / "classification_report.txt", "w") as f:
-        f.write(test_metrics["classification_report"])
-
     with open(run_dir / "args.json", "w") as f:
         json.dump(vars(args), f, indent=2)
 
     print(f"\n✓ Résultats sauvegardés dans {run_dir}")
     print(f"  - {best_ckpt.name} (meilleur modèle)")
-    print("  - best_val_metrics.json (métriques de validation du meilleur modèle)")
-    print("  - test_metrics.json, classification_report.txt, confusion_matrix.png")
-    print("  - history.json, args.json")
+    print(f"\nPour évaluer sur le test :")
+    print(f"  python evaluate.py --checkpoint {best_ckpt}")
+    print(f"  python evaluate.py --checkpoint {best_ckpt} --images-only")
+   
 
 
 if __name__ == "__main__":

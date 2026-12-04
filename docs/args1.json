@@ -4,7 +4,7 @@
   "weight_decay": 0.0001,
   "val_ratio": 0.15,
   "patience": 20,
-  "noise": 2.0,
+  "noise": 1.5,
   "batch_size": 32,
   "num_workers": 2,
   "no_class_weights": false,

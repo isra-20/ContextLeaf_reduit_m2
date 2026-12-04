@@ -1,0 +1,84 @@
+{
+  "checkpoint": "checkpoints/20261204_104410/best_model.pt",
+  "use_context": false,
+  "eval_labels": [
+    0,
+    1,
+    2,
+    5
+  ],
+  "metrics": {
+    "loss": 2.3081793903829566,
+    "accuracy": 0.7071713147410359,
+    "balanced_acc": 0.5074559783000505,
+    "macro_f1": 0.536161855699119,
+    "weighted_f1": 0.6667309007471214,
+    "precision_per_class": [
+      0.7636363636363637,
+      0.4,
+      0.84375,
+      0.6962962962962963
+    ],
+    "recall_per_class": [
+      0.4375,
+      0.36363636363636365,
+      0.25961538461538464,
+      0.9690721649484536
+    ],
+    "f1_per_class": [
+      0.5562913907284768,
+      0.38095238095238093,
+      0.39705882352941174,
+      0.8103448275862069
+    ],
+    "support_per_class": [
+      96,
+      11,
+      104,
+      291
+    ],
+    "confusion": [
+      [
+        42,
+        3,
+        3,
+        48
+      ],
+      [
+        1,
+        4,
+        0,
+        6
+      ],
+      [
+        5,
+        3,
+        27,
+        69
+      ],
+      [
+        7,
+        0,
+        2,
+        282
+      ]
+    ],
+    "classification_report": "                precision    recall  f1-score   support\n\nBacterial Spot     0.7636    0.4375    0.5563        96\n  Early Blight     0.4000    0.3636    0.3810        11\n       Healthy     0.8438    0.2596    0.3971       104\n  Mosaic Virus     0.6963    0.9691    0.8103       291\n\n      accuracy                         0.7072       502\n     macro avg     0.6759    0.5075    0.5362       502\n  weighted avg     0.7332    0.7072    0.6667       502\n"
+  },
+  "idx2label_eval": {
+    "0": "Bacterial Spot",
+    "1": "Early Blight",
+    "2": "Healthy",
+    "5": "Mosaic Virus"
+  },
+  "idx2label_train": {
+    "0": "Bacterial Spot",
+    "1": "Early Blight",
+    "2": "Healthy",
+    "3": "Late Blight",
+    "4": "Leaf Mold",
+    "5": "Mosaic Virus",
+    "6": "Septoria Leaf Spot",
+    "7": "Yellow Leaf Curl"
+  }
+}
